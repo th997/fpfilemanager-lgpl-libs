@@ -1,0 +1,27 @@
+# SHA-256
+4ab7103a22707d00a6cdaec60a73420e3f096f29b0dbd979a264f9c06f9f3ba7  full-arm64-v8a.jar
+cead4804adfad7da57848d47ada8b076ca3850a4de9389f84ac91e393bec3fa0  full-armeabi-v7a.jar
+57d24ce68f504ddc0e565136222f225d655edcd107017cb7748bc2b7fa41c627  full-x86_64.jar
+3300e68c9fd53c0f67d93a74acb60d5d928a60550055ebcdd6a44b27334146d5  full-x86.jar
+31fd2d23fd03cd3ba590e0774e5cc34cd2e06e18a60991090a493015b81ef5ac  ios-lgpl21-xcframeworks.tar.gz
+7f8797721544ac9fb6019d9f8fe41b89e8366a4126f1e7ecee326fcbde42ecc4  libmpv-lgpl21-linux-x64.tar.gz
+dcf4a1fe1420e29bcad25708a0a33b50de2dd589e31c8d4e4de9dceddea163f7  macos-lgpl21-xcframeworks.tar.gz
+43e8aaa6cfc61bcdd1f207e05370e3c0d21a8516e27f93b49cd6e02ca66b99eb  mpv-dev-lgpl21-x86_64.7z
+4724b5246f44ccce17cb1264a1d792b96e7a9787048f22fd40997f86e37bd149  sources-android-lgpl21.tar.gz
+24a5020782d13ee4d211ace43e70ac8ad25fbd5bde7c1c13ab9884ddecaa51b0  sources-apple-lgpl21-manifest.tar.gz
+eccba51ed7faa29550eb21026b33eb804113df72f9188b9a43ed20807fda6c75  sources-linux-x64-lgpl21.tar.gz
+3585c2022be73309bfba64f397107f146af32461bbdbcf895844bd78a80c8ffc  sources-windows-x64-lgpl21.tar.gz
+
+# MD5
+f38aaa18f3886a3d201f6d7bdb1ae79c  full-arm64-v8a.jar
+c9fe28de5e6a602bbd6e03e8197d54cf  full-armeabi-v7a.jar
+377f440a85793c376355c2b6097fb702  full-x86_64.jar
+c507f2c9521716c34211cd018891f044  full-x86.jar
+1e470e16d6e9ea9130ac20f095898393  ios-lgpl21-xcframeworks.tar.gz
+4c8f945c7afdde0d2f59d2a4944f67aa  libmpv-lgpl21-linux-x64.tar.gz
+f72881a4a0a966b649067a975745593d  macos-lgpl21-xcframeworks.tar.gz
+1cab203e84e365ff3b334049193757b6  mpv-dev-lgpl21-x86_64.7z
+a80fa1e29368bfdb532874ce74f46021  sources-android-lgpl21.tar.gz
+db400ac112684a3f6c9da1737f1d92ff  sources-apple-lgpl21-manifest.tar.gz
+073698064afc2f28aec6c46347da3088  sources-linux-x64-lgpl21.tar.gz
+efed0e8867edc2682bc30974d211a933  sources-windows-x64-lgpl21.tar.gz

@@ -1,0 +1,601 @@
+name: Build Pure LGPL-2.1 libmpv Binaries
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: 'Target platforms to build (all, windows, android, apple, linux)'
+        required: true
+        default: 'all'
+      ffmpeg_ref:
+        description: 'FFmpeg git tag or branch for Linux standalone LGPL-2.1 build'
+        required: true
+        default: 'n7.1'
+      mpv_ref:
+        description: 'mpv git tag or branch for Linux standalone LGPL-2.1 build'
+        required: true
+        default: 'v0.39.0'
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64-lgpl21:
+    if: inputs.platforms == 'all' || inputs.platforms == 'windows'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install MinGW-w64 cross toolchain & build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake ninja-build meson pkg-config git curl yasm nasm \
+            p7zip-full python3 autoconf automake libtool gperf \
+            mingw-w64 gcc-mingw-w64-x86-64-posix g++-mingw-w64-x86-64-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+
+      - name: Build pinned static pure LGPL-2.1 dependencies, FFmpeg, and libmpv for Windows x64
+        run: |
+          set -euo pipefail
+          WORK="$PWD/win-lgpl"
+          PREFIX="$WORK/prefix"
+          OUT_DIR="${{ github.workspace }}/out-windows"
+          SRC_OUT="$OUT_DIR/sources"
+          CROSS_FILE="$WORK/mingw64-cross.txt"
+          mkdir -p "$WORK/src" "$PREFIX/include" "$PREFIX/lib/pkgconfig" "$SRC_OUT"
+
+          export PKG_CONFIG_LIBDIR="$PREFIX/lib/pkgconfig"
+          unset PKG_CONFIG_PATH || true
+
+          cat > "$CROSS_FILE" <<EOF
+          [binaries]
+          c = 'x86_64-w64-mingw32-gcc'
+          cpp = 'x86_64-w64-mingw32-g++'
+          ar = 'x86_64-w64-mingw32-ar'
+          strip = 'x86_64-w64-mingw32-strip'
+          windres = 'x86_64-w64-mingw32-windres'
+          pkg-config = 'pkg-config'
+
+          [built-in options]
+          c_args = ['-I${PREFIX}/include']
+          cpp_args = ['-I${PREFIX}/include']
+          c_link_args = ['-L${PREFIX}/lib', '-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic']
+          cpp_link_args = ['-L${PREFIX}/lib', '-static-libgcc', '-static-libstdc++', '-Wl,-Bstatic', '-lwinpthread', '-Wl,-Bdynamic']
+
+          [host_machine]
+          system = 'windows'
+          cpu_family = 'x86_64'
+          cpu = 'x86_64'
+          endian = 'little'
+          EOF
+
+          fetch_and_extract() {
+            local name="$1"
+            local url="$2"
+            local archive="$SRC_OUT/$(basename "$url")"
+            local dest="$WORK/src/$name"
+            curl -fsSL --retry 3 -o "$archive" "$url"
+            mkdir -p "$dest"
+            tar -xf "$archive" --strip-components=1 -C "$dest"
+          }
+
+          # 1. zlib 1.3.1 (zlib license)
+          curl -fsSL --retry 3 -o "$SRC_OUT/zlib-1.3.1.tar.gz" \
+            "https://github.com/madler/zlib/releases/download/v1.3.1/zlib-1.3.1.tar.gz"
+          mkdir -p "$WORK/src/zlib"
+          tar -xf "$SRC_OUT/zlib-1.3.1.tar.gz" --strip-components=1 -C "$WORK/src/zlib"
+          make -C "$WORK/src/zlib" -f win32/Makefile.gcc PREFIX=x86_64-w64-mingw32- -j"$(nproc)" libz.a
+          cp "$WORK/src/zlib/zlib.h" "$WORK/src/zlib/zconf.h" "$PREFIX/include/"
+          cp "$WORK/src/zlib/libz.a" "$PREFIX/lib/"
+          sed \
+            -e "s|@prefix@|$PREFIX|g" \
+            -e "s|@exec_prefix@|$PREFIX|g" \
+            -e "s|@libdir@|$PREFIX/lib|g" \
+            -e "s|@sharedlibdir@|$PREFIX/lib|g" \
+            -e "s|@includedir@|$PREFIX/include|g" \
+            -e "s|@VERSION@|1.3.1|g" \
+            "$WORK/src/zlib/zlib.pc.in" > "$PREFIX/lib/pkgconfig/zlib.pc"
+
+          # 2. fribidi 1.0.13 (LGPL-2.1+)
+          fetch_and_extract fribidi "https://github.com/fribidi/fribidi/releases/download/v1.0.13/fribidi-1.0.13.tar.xz"
+          meson setup "$WORK/build-fribidi" "$WORK/src/fribidi" \
+            --cross-file "$CROSS_FILE" --prefix="$PREFIX" --libdir=lib --buildtype=release \
+            -Ddefault_library=static -Ddocs=false -Dtests=false -Dbin=false
+          ninja -C "$WORK/build-fribidi" install
+
+          # 3. freetype 2.13.2 (FTL / GPLv2 dual-licensed; FTL is GPL-free permissive)
+          fetch_and_extract freetype "https://gitlab.freedesktop.org/freetype/freetype/-/archive/VER-2-13-2/freetype-VER-2-13-2.tar.gz"
+          meson setup "$WORK/build-freetype" "$WORK/src/freetype" \
+            --cross-file "$CROSS_FILE" --prefix="$PREFIX" --libdir=lib --buildtype=release \
+            -Ddefault_library=static -Dzlib=enabled -Dpng=disabled -Dbzip2=disabled -Dbrotli=disabled -Dharfbuzz=disabled
+          ninja -C "$WORK/build-freetype" install
+
+          # 4. harfbuzz 8.1.1 (Old MIT license)
+          curl -fsSL --retry 3 -o "$SRC_OUT/harfbuzz-8.1.1.tar.gz" \
+            "https://github.com/harfbuzz/harfbuzz/archive/8.1.1.tar.gz"
+          mkdir -p "$WORK/src/harfbuzz"
+          tar -xf "$SRC_OUT/harfbuzz-8.1.1.tar.gz" --strip-components=1 -C "$WORK/src/harfbuzz"
+          meson setup "$WORK/build-harfbuzz" "$WORK/src/harfbuzz" \
+            --cross-file "$CROSS_FILE" --prefix="$PREFIX" --libdir=lib --buildtype=release \
+            -Ddefault_library=static -Dfreetype=enabled -Dglib=disabled -Dgobject=disabled \
+            -Dcairo=disabled -Dicu=disabled -Dtests=disabled -Ddocs=disabled -Dutilities=disabled
+          ninja -C "$WORK/build-harfbuzz" install
+
+          # 5. libass 0.17.1 (ISC license)
+          fetch_and_extract libass "https://github.com/libass/libass/releases/download/0.17.1/libass-0.17.1.tar.xz"
+          mkdir -p "$WORK/build-libass"
+          pushd "$WORK/build-libass"
+          CC=x86_64-w64-mingw32-gcc \
+          CXX=x86_64-w64-mingw32-g++ \
+          AR=x86_64-w64-mingw32-ar \
+          RANLIB=x86_64-w64-mingw32-ranlib \
+          "$WORK/src/libass/configure" \
+            --host=x86_64-w64-mingw32 \
+            --prefix="$PREFIX" \
+            --enable-static \
+            --disable-shared \
+            --disable-fontconfig \
+            --enable-directwrite \
+            --disable-require-system-font-provider
+          make -j"$(nproc)"
+          make install
+          popd
+
+          # 6. dav1d 1.2.1 (BSD-2-Clause license)
+          fetch_and_extract dav1d "https://code.videolan.org/videolan/dav1d/-/archive/1.2.1/dav1d-1.2.1.tar.bz2"
+          meson setup "$WORK/build-dav1d" "$WORK/src/dav1d" \
+            --cross-file "$CROSS_FILE" --prefix="$PREFIX" --libdir=lib --buildtype=release \
+            -Ddefault_library=static -Denable_tools=false -Denable_tests=false
+          ninja -C "$WORK/build-dav1d" install
+
+          # 7. FFmpeg n6.1.6 (pure LGPL-2.1, Windows native Schannel TLS, fixes Binutils 2.41+ shr asm)
+          git clone --depth 1 --branch n6.1.6 https://github.com/FFmpeg/FFmpeg.git "$WORK/src/ffmpeg"
+          git -C "$WORK/src/ffmpeg" archive --format=tar.gz -o "$SRC_OUT/ffmpeg-n6.1.6-src.tar.gz" HEAD
+          mkdir -p "$WORK/build-ffmpeg"
+          pushd "$WORK/build-ffmpeg"
+          "$WORK/src/ffmpeg/configure" \
+            --target-os=mingw32 \
+            --arch=x86_64 \
+            --cross-prefix=x86_64-w64-mingw32- \
+            --enable-cross-compile \
+            --prefix="$PREFIX" \
+            --pkg-config=pkg-config \
+            --pkg-config-flags="--static" \
+            --disable-gpl \
+            --disable-nonfree \
+            --disable-version3 \
+            --enable-static \
+            --disable-shared \
+            --disable-programs \
+            --disable-doc \
+            --disable-avdevice \
+            --disable-postproc \
+            --disable-vulkan \
+            --disable-iconv \
+            --enable-decoders \
+            --enable-demuxers \
+            --enable-parsers \
+            --enable-bsfs \
+            --enable-protocols \
+            --enable-network \
+            --enable-schannel \
+            --enable-libdav1d \
+            --enable-d3d11va \
+            --enable-dxva2 \
+            --enable-hwaccels \
+            --enable-zlib \
+            --extra-cflags="-I$PREFIX/include -Wno-error=int-conversion" \
+            --extra-ldflags="-L$PREFIX/lib"
+          make -j"$(nproc)"
+          make install
+          popd
+
+          # 8. mpv v0.36.0 (pure LGPL-2.1 libmpv-2.dll)
+          git clone --depth 1 --branch v0.36.0 https://github.com/mpv-player/mpv.git "$WORK/src/mpv"
+          git -C "$WORK/src/mpv" archive --format=tar.gz -o "$SRC_OUT/mpv-v0.36.0-src.tar.gz" HEAD
+          meson setup "$WORK/mpv-build" "$WORK/src/mpv" \
+            --cross-file "$CROSS_FILE" \
+            --prefix="$PREFIX" \
+            --libdir=lib \
+            --default-library=shared \
+            --prefer-static \
+            -Dbuildtype=release \
+            -Dgpl=false \
+            -Dlibmpv=true \
+            -Dcplayer=false \
+            -Dbuild-date=false \
+            -Dlua=disabled \
+            -Djavascript=disabled \
+            -Duchardet=disabled \
+            -Diconv=disabled \
+            -Dvulkan=disabled \
+            -Dlibplacebo=disabled \
+            -Dmanpage-build=disabled \
+            -Dpdf-build=disabled \
+            -Dhtml-build=disabled \
+            -Ddirect3d=disabled \
+            -Dd3d11=disabled \
+            -Dgl=enabled \
+            -Dgl-win32=enabled \
+            -Dd3d-hwaccel=auto \
+            -Dwasapi=enabled
+          ninja -C "$WORK/mpv-build"
+          ninja -C "$WORK/mpv-build" install
+
+      - name: Verify pure LGPL-2.1 & static runtime dependencies and package Windows artifact
+        run: |
+          set -euo pipefail
+          WORK="$PWD/win-lgpl"
+          PREFIX="$WORK/prefix"
+          OUT_DIR="${{ github.workspace }}/out-windows"
+          DEV_DIR="$WORK/mpv-dev"
+          mkdir -p "$DEV_DIR/include/mpv" "$OUT_DIR"
+
+          DLL_PATH="$(find "$PREFIX" "$WORK/mpv-build" -name 'libmpv-2.dll' -type f | head -n 1)"
+          IMPLIB_PATH="$(find "$PREFIX" "$WORK/mpv-build" -name 'libmpv.dll.a' -type f | head -n 1)"
+          test -f "$DLL_PATH"
+          test -f "$IMPLIB_PATH"
+
+          cp "$DLL_PATH" "$DEV_DIR/libmpv-2.dll"
+          cp "$IMPLIB_PATH" "$DEV_DIR/libmpv.dll.a"
+          x86_64-w64-mingw32-strip -s "$DEV_DIR/libmpv-2.dll"
+          cp "$WORK/src/mpv/libmpv/client.h" \
+             "$WORK/src/mpv/libmpv/render.h" \
+             "$WORK/src/mpv/libmpv/render_gl.h" \
+             "$WORK/src/mpv/libmpv/stream_cb.h" \
+             "$DEV_DIR/include/mpv/"
+
+          if strings "$DEV_DIR/libmpv-2.dll" | grep -qE -- "--enable-gpl|--enable-nonfree|--enable-version3|-Dgpl=true"; then
+            echo "ERROR: Forbidden GPL/nonfree/version3 configure flag detected in libmpv-2.dll!"
+            strings "$DEV_DIR/libmpv-2.dll" | grep -E -- "--enable-gpl|--enable-nonfree|--enable-version3|-Dgpl=true"
+            exit 1
+          fi
+
+          DLL_IMPORTS="$(x86_64-w64-mingw32-objdump -p "$DEV_DIR/libmpv-2.dll" | grep "DLL Name:" || true)"
+          echo "$DLL_IMPORTS"
+          if echo "$DLL_IMPORTS" | grep -qiE "libgcc|libstdc\+\+|libwinpthread"; then
+            echo "ERROR: Runtime MinGW DLL dependency detected in libmpv-2.dll!"
+            exit 1
+          fi
+
+          (cd "$DEV_DIR" && 7z a -t7z "$OUT_DIR/mpv-dev-lgpl21-x86_64.7z" *)
+          md5sum "$OUT_DIR/mpv-dev-lgpl21-x86_64.7z" > "$OUT_DIR/mpv-dev-lgpl21-x86_64.7z.md5"
+          strings "$DEV_DIR/libmpv-2.dll" | grep -E "Configuration:|--enable-|--disable-|-Dgpl=" > "$OUT_DIR/BUILDINFO-windows-x64.txt" || true
+
+      - name: Upload Windows LGPL-2.1 libmpv & corresponding sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-lgpl21-windows-x64
+          path: out-windows/
+
+  android-lgpl21:
+    if: inputs.platforms == 'all' || inputs.platforms == 'android'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL /usr/share/swift || true
+          df -h
+
+      - name: Setup Java JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Checkout media-kit LGPL Android build scripts
+        run: |
+          git clone --depth 1 https://github.com/media-kit/libmpv-android-video-build.git android-build
+          mkdir -p android-build/buildscripts/sdk
+          ln -s "${ANDROID_HOME}" android-build/buildscripts/sdk/android-sdk-linux
+
+      - name: Patch Android full flavor for pure LGPL-2.1 & 16 KB page alignment
+        working-directory: android-build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          # 1. Fix PEP 668 error on Ubuntu 24.04 when installing meson via pip3.
+          dl_sdk = Path("buildscripts/include/download-sdk.sh")
+          dl_txt = dl_sdk.read_text()
+          assert "sudo pip3 install meson;" in dl_txt, "Expected pip3 install meson in download-sdk.sh"
+          dl_txt = dl_txt.replace("sudo pip3 install meson;", "sudo apt-get install -y meson;")
+          dl_sdk.write_text(dl_txt)
+
+          # 2. Drop mbedtls from FFmpeg dependency tree (Apache-2.0/GPLv2 conflicts with LGPL-2.1).
+          depinfo = Path("buildscripts/include/depinfo.sh")
+          dep_txt = depinfo.read_text()
+          assert "dep_ffmpeg=(mbedtls dav1d libxml2)" in dep_txt, "Expected dep_ffmpeg=(mbedtls dav1d libxml2) in depinfo.sh"
+          dep_txt = dep_txt.replace("dep_ffmpeg=(mbedtls dav1d libxml2)", "dep_ffmpeg=(dav1d libxml2)")
+          depinfo.write_text(dep_txt)
+
+          # 3. Switch FFmpeg flavor to pure LGPL-2.1 and add 16 KB ELF LOAD alignment flag.
+          full_sh = Path("buildscripts/flavors/full.sh")
+          txt = full_sh.read_text()
+          assert "--enable-version3" in txt, "Expected --enable-version3 in full.sh"
+          assert "--enable-mbedtls" in txt, "Expected --enable-mbedtls in full.sh"
+          txt = txt.replace("--enable-version3", "--disable-version3")
+          txt = txt.replace("\t--enable-mbedtls \\\n\t\\\n", "\t\\\n")
+          txt = txt.replace("\t--enable-mbedtls \\\n", "")
+          for proto in ("https", "rtmps", "rtmpts", "tls"):
+              txt = txt.replace(f"\t--enable-protocol={proto} \\\n", "")
+          assert '--extra-ldflags="-L$prefix_dir/lib"' in txt, "Expected --extra-ldflags in full.sh"
+          txt = txt.replace(
+              '--extra-ldflags="-L$prefix_dir/lib"',
+              '--extra-ldflags="-L$prefix_dir/lib -Wl,-z,max-page-size=16384"',
+          )
+          full_sh.write_text(txt)
+
+          # 4. Inject 16 KB ELF LOAD alignment flag across Android NDK build scripts
+          # (required by Google Play Android 15+ devices).
+          flag = "-Wl,-z,max-page-size=16384"
+          for script_path in sorted(Path("buildscripts").rglob("*.sh")):
+              stxt = script_path.read_text()
+              if flag in stxt:
+                  continue
+              if 'LDFLAGS="' in stxt:
+                  stxt = stxt.replace('LDFLAGS="', f'LDFLAGS="{flag} ')
+                  script_path.write_text(stxt)
+              elif "LDFLAGS='" in stxt:
+                  stxt = stxt.replace("LDFLAGS='", f"LDFLAGS='{flag} ")
+                  script_path.write_text(stxt)
+          PY
+
+      - name: Build Android full LGPL-2.1 AAR/JAR packages
+        working-directory: android-build/buildscripts
+        env:
+          LDFLAGS: "-Wl,-z,max-page-size=16384"
+        run: |
+          chmod +x bundle_full.sh
+          ./bundle_full.sh
+
+      - name: Verify no GPL/version3 flags & 16 KB alignment in built Android .so libs & collect sources
+        working-directory: android-build/buildscripts
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ github.workspace }}/out-android"
+          mkdir -p "$OUT_DIR/sources"
+          cp artifacts/full/full-*.jar "$OUT_DIR/"
+          (cd "$OUT_DIR" && md5sum full-*.jar > CHECKSUMS.md5)
+
+          READELF_BIN="$(find "${ANDROID_HOME}/ndk" -name llvm-readelf -type f 2>/dev/null | head -n 1 || true)"
+          if [ -z "$READELF_BIN" ]; then
+            READELF_BIN="$(command -v readelf)"
+          fi
+          export READELF_BIN
+
+          python3 - "$OUT_DIR" <<'PY'
+          import os, subprocess, sys, tempfile, zipfile
+          from pathlib import Path
+
+          out_dir = Path(sys.argv[1])
+          readelf = os.environ["READELF_BIN"]
+          forbidden = ("--enable-gpl", "--enable-nonfree", "--enable-version3")
+
+          for jar_name, check_16k in (
+              ("full-arm64-v8a.jar", True),
+              ("full-x86_64.jar", True),
+              ("full-armeabi-v7a.jar", False),
+              ("full-x86.jar", False),
+          ):
+              jar_path = out_dir / jar_name
+              if not jar_path.exists():
+                  raise SystemExit(f"Missing expected JAR: {jar_path}")
+              with tempfile.TemporaryDirectory() as tmp:
+                  with zipfile.ZipFile(jar_path) as zf:
+                      zf.extractall(tmp)
+                  so_files = list(Path(tmp).rglob("*.so"))
+                  if not so_files:
+                      raise SystemExit(f"No .so files inside {jar_name}")
+                  for so in so_files:
+                      raw = so.read_bytes()
+                      for marker in forbidden:
+                          if marker.encode() in raw:
+                              raise SystemExit(f"Forbidden flag {marker} found in {so.name} ({jar_name})")
+                      if check_16k:
+                          out = subprocess.check_output([readelf, "-lW", str(so)], text=True, stderr=subprocess.STDOUT)
+                          load_lines = [ln.strip() for ln in out.splitlines() if ln.lstrip().startswith("LOAD")]
+                          if not load_lines:
+                              raise SystemExit(f"No ELF LOAD segments found in {so.name}")
+                          for ln in load_lines:
+                              align_tok = ln.split()[-1]
+                              align = int(align_tok, 16) if align_tok.startswith("0x") else int(align_tok)
+                              if align < 16384:
+                                  raise SystemExit(f"ELF LOAD alignment {align_tok} < 16384 in {so.name} ({jar_name}): {ln}")
+          print("Android LGPL-2.1 & 16 KB page alignment checks passed.")
+          PY
+
+          for repo_dir in deps/ffmpeg deps/mpv deps/dav1d deps/libass deps/fribidi; do
+            if [ -d "$repo_dir" ]; then
+              base="$(basename "$repo_dir")"
+              tar -czf "$OUT_DIR/sources/${base}-src.tar.gz" --exclude=.git -C "$(dirname "$repo_dir")" "$base"
+            fi
+          done
+
+      - name: Upload Android LGPL-2.1 JARs & corresponding sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-lgpl21-android
+          path: out-android/
+
+  apple-lgpl21:
+    if: inputs.platforms == 'all' || inputs.platforms == 'apple'
+    runs-on: macos-15
+    steps:
+      - uses: DeterminateSystems/nix-installer-action@v22
+        with:
+          extra-conf: |
+            sandbox = true
+            sandbox-fallback = false
+
+      - uses: DeterminateSystems/magic-nix-cache-action@v13
+        with:
+          use-flakehub: false
+
+      - name: Checkout media-kit LGPL Darwin build scripts
+        run: |
+          git clone --depth 1 https://github.com/media-kit/libmpv-darwin-build.git darwin-build
+
+      - name: Patch FFmpeg & libs derivations for pure LGPL-2.1 (replace mbedtls + version3 with Apple SecureTransport)
+        working-directory: darwin-build
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+
+          meson_build = Path("nix/packages/mk-pkg-ffmpeg/meson.build")
+          mtxt = meson_build.read_text()
+          assert "'--enable-version3'," in mtxt, "Expected --enable-version3 in mk-pkg-ffmpeg/meson.build"
+          assert "'--enable-mbedtls'" in mtxt, "Expected --enable-mbedtls in mk-pkg-ffmpeg/meson.build"
+          mtxt = mtxt.replace("'--enable-version3',", "'--disable-version3',")
+          mtxt = mtxt.replace("'--enable-mbedtls', # tls support (mbedtls)", "'--enable-securetransport',")
+          mtxt = mtxt.replace("'--enable-mbedtls',", "'--enable-securetransport',")
+          meson_build.write_text(mtxt)
+
+          ffmpeg_nix = Path("nix/packages/mk-pkg-ffmpeg/default.nix")
+          ftxt = ffmpeg_nix.read_text()
+          assert "[ mbedtls ]" in ftxt, "Expected [ mbedtls ] in mk-pkg-ffmpeg/default.nix"
+          ftxt = ftxt.replace("[ mbedtls ]", "[ ]")
+          ffmpeg_nix.write_text(ftxt)
+
+          libs_nix = Path("nix/packages/mk-out-libs/default.nix")
+          ltxt = libs_nix.read_text()
+          target_deps = "    deps =\n      [\n        mpv\n        ffmpeg\n        mbedtls\n      ]"
+          new_deps = "    deps =\n      [\n        mpv\n        ffmpeg\n      ]"
+          assert target_deps in ltxt, "Expected deps list with mbedtls in mk-out-libs/default.nix"
+          ltxt = ltxt.replace(target_deps, new_deps, 1)
+          libs_nix.write_text(ltxt)
+          PY
+
+      - name: Build macOS and iOS dynamic video-full LGPL-2.1 XCFrameworks
+        working-directory: darwin-build
+        run: |
+          if [ -d /Applications/Xcode_16.1.0.app ]; then
+            XCODE_APP="$(realpath /Applications/Xcode_16.1.0.app)"
+          else
+            XCODE_APP="$(realpath "$(xcode-select -p | sed 's|/Contents/Developer||')")"
+          fi
+          "$XCODE_APP/Contents/Developer/usr/bin/xcodebuild" -version
+
+          nix develop -c make XCODE_PATH="$XCODE_APP" VERSION=lgpl21 TARGET=mk-out-archive-xcframeworks-macos-universal-video-full
+          cp -L result/libmpv-xcframeworks_lgpl21_macos-universal-video-full.tar.gz "${{ github.workspace }}/macos-lgpl21-xcframeworks.tar.gz"
+          nix develop -c make XCODE_PATH="$XCODE_APP" VERSION=lgpl21 TARGET=mk-out-archive-xcframeworks-ios-universal-video-full
+          cp -L result/libmpv-xcframeworks_lgpl21_ios-universal-video-full.tar.gz "${{ github.workspace }}/ios-lgpl21-xcframeworks.tar.gz"
+
+      - name: Verify no MbedTLS or GPL/version3 configure flags in built Apple binaries & collect manifest
+        run: |
+          set -euo pipefail
+          OUT_DIR="${{ github.workspace }}/out-apple"
+          mkdir -p "$OUT_DIR/sources-manifest"
+          mv "${{ github.workspace }}/macos-lgpl21-xcframeworks.tar.gz" "$OUT_DIR/"
+          mv "${{ github.workspace }}/ios-lgpl21-xcframeworks.tar.gz" "$OUT_DIR/"
+          (cd "$OUT_DIR" && shasum -a 256 *.tar.gz > SHA256SUMS.txt)
+
+          for archive in "$OUT_DIR/macos-lgpl21-xcframeworks.tar.gz" "$OUT_DIR/ios-lgpl21-xcframeworks.tar.gz"; do
+            if tar -tzf "$archive" | grep -qi "Mbed"; then
+              echo "ERROR: Unexpected MbedTLS framework found in $archive!"
+              tar -tzf "$archive" | grep -i "Mbed"
+              exit 1
+            fi
+            TMP_XC="$(mktemp -d)"
+            tar -xzf "$archive" -C "$TMP_XC"
+            while IFS= read -r -d '' bin; do
+              if strings "$bin" | grep -qE -- "--enable-gpl|--enable-nonfree|--enable-version3"; then
+                echo "ERROR: Forbidden GPL/version3 flag detected in $bin ($archive)"
+                exit 1
+              fi
+            done < <(find "$TMP_XC" -type f \( -name "Avcodec" -o -name "Avformat" -o -name "Mpv" \) -print0)
+            rm -rf "$TMP_XC"
+          done
+
+          cp darwin-build/packages.lock.nix "$OUT_DIR/sources-manifest/"
+          cp -R darwin-build/patches "$OUT_DIR/sources-manifest/"
+          cp darwin-build/nix/packages/mk-pkg-ffmpeg/meson.build "$OUT_DIR/sources-manifest/mk-pkg-ffmpeg-meson.build"
+          cp darwin-build/nix/packages/mk-pkg-ffmpeg/default.nix "$OUT_DIR/sources-manifest/mk-pkg-ffmpeg-default.nix"
+          cp darwin-build/nix/packages/mk-out-libs/default.nix "$OUT_DIR/sources-manifest/mk-out-libs-default.nix"
+
+      - name: Upload Apple LGPL-2.1 XCFrameworks
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-lgpl21-apple
+          path: out-apple/
+
+  linux-x64-lgpl21:
+    if: inputs.platforms == 'all' || inputs.platforms == 'linux'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Install build dependencies (pure LGPL/permissive dev headers)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential cmake meson ninja-build pkg-config git yasm nasm \
+            libass-dev libfreetype6-dev libfribidi-dev libharfbuzz-dev \
+            libxml2-dev libdav1d-dev libplacebo-dev libvulkan-dev \
+            libasound2-dev libpulse-dev libva-dev libvdpau-dev libdrm-dev \
+            libegl1-mesa-dev libgl1-mesa-dev zlib1g-dev libx11-dev libxext-dev libxrandr-dev libxpresent-dev
+
+      - name: Build FFmpeg and libmpv (pure LGPL-2.1)
+        run: |
+          set -euo pipefail
+          PREFIX="$PWD/lgpl-prefix"
+          OUT_DIR="${{ github.workspace }}/out-linux"
+          mkdir -p "$PREFIX" "$OUT_DIR/sources"
+
+          git clone --depth 1 --branch "${{ inputs.ffmpeg_ref }}" https://github.com/FFmpeg/FFmpeg.git ffmpeg-src
+          git clone --depth 1 --branch "${{ inputs.mpv_ref }}" https://github.com/mpv-player/mpv.git mpv-src
+
+          tar -czf "$OUT_DIR/sources/ffmpeg-${{ inputs.ffmpeg_ref }}-src.tar.gz" --exclude=.git ffmpeg-src
+          tar -czf "$OUT_DIR/sources/mpv-${{ inputs.mpv_ref }}-src.tar.gz" --exclude=.git mpv-src
+
+          pushd ffmpeg-src
+          ./configure \
+            --prefix="$PREFIX" \
+            --disable-gpl \
+            --disable-nonfree \
+            --disable-version3 \
+            --enable-shared \
+            --disable-static \
+            --enable-pic \
+            --disable-programs \
+            --disable-doc \
+            --enable-decoders \
+            --enable-demuxers \
+            --enable-parsers \
+            --enable-bsfs \
+            --enable-libdav1d \
+            --enable-libxml2 \
+            --enable-vaapi \
+            --enable-vdpau
+          make -j"$(nproc)"
+          make install
+          popd
+
+          PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig" meson setup mpv-build mpv-src \
+            --prefix="$PREFIX" \
+            --libdir=lib \
+            -Dgpl=false \
+            -Dlibmpv=true \
+            -Dcplayer=false \
+            -Dbuild-date=false
+          ninja -C mpv-build
+          ninja -C mpv-build install
+
+          mkdir -p "$OUT_DIR/lib"
+          cp -a "$PREFIX/lib/libmpv.so"* "$PREFIX/lib/libav"*.so* "$PREFIX/lib/libsw"*.so* "$OUT_DIR/lib/"
+          cp -a "$PREFIX/include" "$OUT_DIR/include"
+
+          for so in "$OUT_DIR"/lib/*.so*; do
+            if [ -f "$so" ] && strings "$so" | grep -qE -- "--enable-gpl|--enable-nonfree|--enable-version3"; then
+              echo "ERROR: Forbidden GPL/version3 flag detected in $so"
+              exit 1
+            fi
+          done
+          (cd "$OUT_DIR" && tar -czf libmpv-lgpl21-linux-x64.tar.gz lib include)
+
+      - name: Upload Linux LGPL-2.1 libmpv & corresponding sources
+        uses: actions/upload-artifact@v4
+        with:
+          name: libmpv-lgpl21-linux-x64
+          path: out-linux/
